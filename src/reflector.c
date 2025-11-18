@@ -19,6 +19,7 @@
 #include "reflector.h"
 #include "logging.h"
 #include "reflection_zone.h"
+#include "packet_filter.h"
 #include "options.h"
 #include "mcast.h"
 #include <stdint.h>
@@ -459,13 +460,25 @@ int run_event_loop(struct options *options) {
                     log_msg(LOG_WARNING, "ignoring packet from unknown address family: %d", peer_addr.ss_family);
                     continue;
                 }
+
+                // Filter link-local IPv6 addresses before forwarding
+                size_t filtered_size = (size_t)recv_size;
+                if (!filter_link_local_aaaa((uint8_t*)buffer, &filtered_size)) {
+                    log_msg(LOG_INFO, "dropping packet with only link-local IPv6 addresses");
+                    continue;  // Skip forwarding this packet
+                }
+                if (filtered_size != (size_t)recv_size) {
+                    log_msg(LOG_DEBUG, "filtered link-local addresses, packet size %zd -> %zd", 
+                            recv_size, filtered_size);
+                }
+
                 for (struct reflection_if *dst_rif = rif->zone->first_if; dst_rif; dst_rif = dst_rif->next) {
                     if (dst_rif == rif)
                         continue;
                     if (peer_addr.ss_family == AF_INET6)
                         sa_group6.sin6_scope_id = dst_rif->ifindex;
                     log_msg(LOG_INFO, "forwarding to interface %s", dst_rif->ifname);
-                    if (sendto(dst_rif->send_fd, buffer, (size_t) recv_size, 0, dst, dst_len) == -1) {
+                    if (sendto(dst_rif->send_fd, buffer, filtered_size, 0, dst, dst_len) == -1) {
                         if (errno == EWOULDBLOCK)
                             continue;  // send queue overwhelmed; skipping
                         log_err(LOG_ERR, "sendto");
